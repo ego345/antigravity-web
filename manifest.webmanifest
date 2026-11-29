@@ -1,0 +1,19 @@
+{
+  "name": "Antigravity Mini",
+  "short_name": "Antigravity",
+  "description": "Apple-minimal remote cockpit for Antigravity on iPad mini",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F2F2F7",
+  "theme_color": "#F2F2F7",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
