@@ -19,8 +19,8 @@ Write-Host "  Local URL:  http://127.0.0.1:$Port"
 Write-Host "  Workspace:  $Workspace"
 Write-Host ""
 Write-Host "別のPowerShellで以下を実行すると、iPadから接続できるHTTPS URLが発行されます:" -ForegroundColor Green
-Write-Host "  cloudflared tunnel --url http://127.0.0.1:$Port"
+Write-Host "  .\cloudflared.exe tunnel --url http://127.0.0.1:$Port"
 Write-Host ""
 
 Set-Location $PSScriptRoot
-uvicorn bridge:app --host 127.0.0.1 --port $Port
+python -m uvicorn bridge:app --host 127.0.0.1 --port $Port
