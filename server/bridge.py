@@ -1,15 +1,17 @@
 """
-Antigravity Mini — Windows PC Bridge Server v2 (Antigravity CLI / Bidirectional PC Sync)
+Antigravity Mini — Windows PC Bridge Server v3 (Antigravity CLI / Bidirectional PC Sync / Uploads)
 Connects the GitHub Pages iPad mini PWA to your PC's Antigravity conversations & `agy.exe`
 using your Google Antigravity account (NO Gemini API key, NO local models).
 """
 
 import asyncio
+import base64
 import hmac
 import json
 import os
 import re
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Dict, List, Optional
@@ -35,45 +37,16 @@ ALLOWED_ORIGINS = [
     if o.strip()
 ]
 
-# Maps iPad local session_id -> Antigravity conversation_id
 SESSION_CONVERSATIONS: Dict[str, str] = {}
 
 MODEL_CATALOG = [
-    {
-        "id": "gemini-4-neon",
-        "label": "Gemini 4 Neon",
-        "efforts": ["low", "medium", "high", "xhigh"],
-    },
-    {
-        "id": "gemini-4-carbon",
-        "label": "Gemini 4 Carbon",
-        "efforts": ["low", "medium", "high"],
-    },
-    {
-        "id": "gemini-4-argon",
-        "label": "Gemini 4 Argon",
-        "efforts": ["low", "medium", "high"],
-    },
-    {
-        "id": "gemini-4-hydrogen",
-        "label": "Gemini 4 Hydrogen",
-        "efforts": ["low", "medium", "high", "xhigh"],
-    },
-    {
-        "id": "gemini-3.8-flash",
-        "label": "Gemini 3.8 Flash",
-        "efforts": ["low", "medium", "high"],
-    },
-    {
-        "id": "claude-sonnet-5-5",
-        "label": "Claude Sonnet 5.5",
-        "efforts": ["low", "medium", "high"],
-    },
-    {
-        "id": "claude-opus-5-5",
-        "label": "Claude Opus 5.5",
-        "efforts": ["low", "medium", "high"],
-    },
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "efforts": ["low", "medium", "high"]},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"]},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": ["low", "medium", "high"]},
 ]
 
 
@@ -97,7 +70,6 @@ def resolve_model_slug(model: Optional[str], effort: Optional[str]) -> str:
     e = (effort or "").strip().lower()
     if not e:
         return m
-    # If model already ends with an effort suffix, replace it
     base = re.sub(r"-(low|medium|high|xhigh)$", "", m)
     for item in MODEL_CATALOG:
         if item["id"] == base:
@@ -106,7 +78,7 @@ def resolve_model_slug(model: Optional[str], effort: Optional[str]) -> str:
     return m
 
 
-app = FastAPI(title="Antigravity Mini Bridge", version="2.0.0")
+app = FastAPI(title="Antigravity Mini Bridge", version="3.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -124,6 +96,12 @@ def verify_auth(x_auth_key: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Auth-Key")
 
 
+class AttachmentPayload(BaseModel):
+    name: str
+    mime: str = "application/octet-stream"
+    data_base64: str
+
+
 class ChatRequest(BaseModel):
     session_id: str
     conversation_id: Optional[str] = None
@@ -134,6 +112,7 @@ class ChatRequest(BaseModel):
     system_instructions: Optional[str] = None
     skills: Optional[List[str]] = None
     workspace: Optional[str] = None
+    attachments: Optional[List[AttachmentPayload]] = None
 
 
 class RulePayload(BaseModel):
@@ -143,9 +122,11 @@ class RulePayload(BaseModel):
     content: str
 
 
-def _safe_filename(name: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-").lower()
-    return (slug or "custom-rule") + ".md"
+def _safe_filename(name: str, default_ext: str = "") -> str:
+    p = Path(name or "file")
+    stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", p.stem).strip("._-") or "file"
+    ext = re.sub(r"[^a-zA-Z0-9.]+", "", p.suffix)[:12] or default_ext
+    return f"{stem[:64]}{ext}"
 
 
 def _resolve_workspace(override: Optional[str]) -> Path:
@@ -156,13 +137,39 @@ def _resolve_workspace(override: Optional[str]) -> Path:
     return WORKSPACE_DIR
 
 
+def _save_attachments(ws: Path, attachments: Optional[List[AttachmentPayload]]) -> List[Path]:
+    if not attachments:
+        return []
+    upload_dir = (ws / ".agmini-uploads").resolve()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    saved: List[Path] = []
+    ts = int(time.time())
+    for idx, att in enumerate(attachments[:8]):
+        raw_b64 = att.data_base64 or ""
+        if "," in raw_b64:
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            data = base64.b64decode(raw_b64)
+        except Exception:
+            continue
+        # Cap individual file at 15 MB
+        if len(data) > 15 * 1024 * 1024:
+            continue
+        fname = f"{ts}_{idx}_{_safe_filename(att.name)}"
+        target = (upload_dir / fname).resolve()
+        if upload_dir not in target.parents:
+            continue
+        target.write_bytes(data)
+        saved.append(target)
+    return saved
+
+
 def _extract_user_request(raw: str) -> str:
     if not raw:
         return ""
     m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw)
     if m:
         return m.group(1).strip()
-    # Strip leading metadata tags if present
     cleaned = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", raw)
     cleaned = re.sub(r"<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>", "", cleaned)
     return cleaned.strip()
@@ -355,7 +362,7 @@ async def get_config():
 async def save_rule(payload: RulePayload):
     rules_dir = WORKSPACE_DIR / ".agents" / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
-    target = (rules_dir / _safe_filename(payload.name)).resolve()
+    target = (rules_dir / _safe_filename(payload.name, ".md")).resolve()
     if rules_dir.resolve() not in target.parents:
         raise HTTPException(status_code=400, detail="Invalid rule path")
     target.write_text(payload.content, encoding="utf-8", newline="\n")
@@ -367,6 +374,7 @@ async def chat(req: ChatRequest):
     ws = _resolve_workspace(req.workspace)
     agy = find_agy_binary()
     model_slug = resolve_model_slug(req.model, req.effort)
+    saved_files = _save_attachments(ws, req.attachments)
 
     async def event_stream() -> AsyncGenerator[str, None]:
         if not agy:
@@ -379,12 +387,14 @@ async def chat(req: ChatRequest):
 
         conv_id = req.conversation_id or SESSION_CONVERSATIONS.get(req.session_id)
 
-        prompt_text = req.prompt
+        parts: List[str] = []
         if not conv_id and req.system_instructions and req.system_instructions.strip():
-            prompt_text = (
-                f"[iPad Custom Instructions]\n{req.system_instructions.strip()}\n\n"
-                f"[User Request]\n{req.prompt}"
-            )
+            parts.append(f"[iPad Custom Instructions]\n{req.system_instructions.strip()}")
+        if saved_files:
+            file_lines = "\n".join(f"- {p}" for p in saved_files)
+            parts.append(f"[Attached Files Saved on PC — inspect with read_file if relevant]\n{file_lines}")
+        parts.append(req.prompt)
+        prompt_text = "\n\n".join(parts)
 
         cmd = [
             agy,

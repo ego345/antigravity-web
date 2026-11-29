@@ -1,4 +1,4 @@
-// Chat canvas rendering (XSS-safe Markdown renderer + IME-safe composer) v2
+// Chat canvas rendering (Markdown + Copy/Edit actions + Attachments + IME-safe composer) v3
 import {
   state,
   getActiveSession,
@@ -16,8 +16,31 @@ const QUICK_PROMPTS = [
   'iPad mini 向けの UI 改善案を3つ出して',
 ];
 
+function copyText(text, btn, defaultLabel = 'コピー') {
+  const done = () => {
+    btn.textContent = 'コピー済み';
+    setTimeout(() => { btn.textContent = defaultLabel; }, 1400);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch { /* ignore */ }
+  document.body.removeChild(ta);
+  cb();
+}
+
 function appendInlineMarkdown(parent, text) {
-  // Parse inline: `code`, **bold**, *italic*, [label](https://...)
   const regex = /(`[^`]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
   let lastIdx = 0;
   let match;
@@ -80,12 +103,7 @@ function renderMarkdownBlocks(container, rawText) {
       copyBtn.type = 'button';
       copyBtn.className = 'code-copy-btn';
       copyBtn.textContent = 'コピー';
-      copyBtn.addEventListener('click', () => {
-        navigator.clipboard?.writeText(body).then(() => {
-          copyBtn.textContent = 'コピー済み';
-          setTimeout(() => { copyBtn.textContent = 'コピー'; }, 1400);
-        }).catch(() => {});
-      });
+      copyBtn.addEventListener('click', () => copyText(body, copyBtn, 'コピー'));
       head.append(langSpan, copyBtn);
 
       const pre = document.createElement('pre');
@@ -110,7 +128,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Horizontal rule
       if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
         const hr = document.createElement('hr');
         hr.className = 'md-hr';
@@ -119,7 +136,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Headings (# .. ####)
       const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
       if (hMatch) {
         const level = hMatch[1].length;
@@ -131,7 +147,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Markdown table
       if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
         const parseRow = (r) =>
           r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
@@ -170,7 +185,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Blockquote
       if (trimmed.startsWith('>')) {
         const qLines = [];
         while (i < lines.length && lines[i].trim().startsWith('>')) {
@@ -184,7 +198,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Unordered list
       if (/^[-*•]\s+/.test(trimmed)) {
         const ul = document.createElement('ul');
         ul.className = 'md-list';
@@ -198,7 +211,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Ordered list
       if (/^\d+\.\s+/.test(trimmed)) {
         const ol = document.createElement('ol');
         ol.className = 'md-list';
@@ -212,7 +224,6 @@ function renderMarkdownBlocks(container, rawText) {
         continue;
       }
 
-      // Paragraph (accumulate consecutive plain lines)
       const pLines = [];
       while (
         i < lines.length &&
@@ -233,6 +244,43 @@ function renderMarkdownBlocks(container, rawText) {
   }
 }
 
+export function renderAttachmentTray() {
+  const tray = document.getElementById('attachment-tray');
+  if (!tray) return;
+  const items = state.pendingAttachments || [];
+  tray.innerHTML = '';
+  if (!items.length) {
+    tray.hidden = true;
+    return;
+  }
+  tray.hidden = false;
+  items.forEach((att, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'att-chip';
+    if (att.mime.startsWith('image/') && att.dataUrl) {
+      const img = document.createElement('img');
+      img.className = 'att-thumb';
+      img.src = att.dataUrl;
+      img.alt = att.name;
+      chip.appendChild(img);
+    }
+    const name = document.createElement('span');
+    name.className = 'att-name';
+    name.textContent = att.name;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'att-remove';
+    rm.setAttribute('aria-label', `${att.name}を削除`);
+    rm.textContent = '×';
+    rm.addEventListener('click', () => {
+      state.pendingAttachments.splice(idx, 1);
+      notify();
+    });
+    chip.append(name, rm);
+    tray.appendChild(chip);
+  });
+}
+
 export function renderChat() {
   const session = getActiveSession();
   const modelMeta = getActiveModelMeta();
@@ -241,6 +289,8 @@ export function renderChat() {
   const modeLabel = document.getElementById('mode-pill-label');
   const inner = document.getElementById('messages-inner');
   const container = document.getElementById('messages-container');
+
+  renderAttachmentTray();
 
   if (titleEl) titleEl.textContent = session ? session.title : '新しい会話';
   if (subtitleEl) {
@@ -287,7 +337,7 @@ export function renderChat() {
     return;
   }
 
-  for (const msg of session.messages) {
+  session.messages.forEach((msg, idx) => {
     const wrap = document.createElement('article');
     wrap.className = `msg msg-${msg.role}`;
 
@@ -303,6 +353,76 @@ export function renderChat() {
       wrap.appendChild(details);
     }
 
+    // Inline editor for a sent user message
+    if (msg.role === 'user' && state.editingMsgIndex === idx) {
+      const editCard = document.createElement('div');
+      editCard.className = 'inline-edit-card';
+
+      const ta = document.createElement('textarea');
+      ta.className = 'apple-textarea inline-edit-ta';
+      ta.value = msg.text;
+
+      let editComposing = false;
+      ta.addEventListener('compositionstart', () => { editComposing = true; });
+      ta.addEventListener('compositionend', () => { editComposing = false; });
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'apple-btn-row';
+      btnRow.style.justifyContent = 'flex-end';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'apple-btn secondary';
+      cancelBtn.textContent = 'キャンセル';
+      cancelBtn.addEventListener('click', () => {
+        state.editingMsgIndex = null;
+        notify();
+      });
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'apple-btn';
+      saveBtn.textContent = '保存して再送信';
+      saveBtn.addEventListener('click', async () => {
+        if (editComposing || state.isSending) return;
+        const edited = ta.value.trim();
+        if (!edited) return;
+        state.editingMsgIndex = null;
+        // Trim messages from this index onward and resend cleanly
+        session.messages = session.messages.slice(0, idx);
+        await persistStore();
+        await submitText(edited);
+      });
+
+      btnRow.append(cancelBtn, saveBtn);
+      editCard.append(ta, btnRow);
+      wrap.appendChild(editCard);
+      inner.appendChild(wrap);
+      requestAnimationFrame(() => ta.focus());
+      return;
+    }
+
+    // Sent attachments preview on user message
+    if (msg.role === 'user' && Array.isArray(msg.attachments) && msg.attachments.length) {
+      const attRow = document.createElement('div');
+      attRow.className = 'msg-attachments';
+      for (const att of msg.attachments) {
+        if (att.mime?.startsWith('image/') && att.dataUrl) {
+          const img = document.createElement('img');
+          img.className = 'msg-att-img';
+          img.src = att.dataUrl;
+          img.alt = att.name;
+          attRow.appendChild(img);
+        } else {
+          const pill = document.createElement('span');
+          pill.className = 'msg-att-pill';
+          pill.textContent = att.name;
+          attRow.appendChild(pill);
+        }
+      }
+      wrap.appendChild(attRow);
+    }
+
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
     if (msg.role === 'user') {
@@ -312,35 +432,108 @@ export function renderChat() {
     }
     wrap.appendChild(bubble);
 
-    if (msg.role === 'assistant' && (msg.model || msg.usage)) {
-      const meta = document.createElement('div');
-      meta.className = 'msg-meta';
-      const parts = [];
-      if (msg.model) parts.push(msg.model);
-      if (msg.usage) {
-        const inT = msg.usage.input_tokens ?? 0;
-        const outT = msg.usage.output_tokens ?? 0;
-        if (inT || outT) parts.push(`in ${inT.toLocaleString()} / out ${outT.toLocaleString()}`);
+    // Action Bar under User messages (Copy / Edit)
+    if (msg.role === 'user') {
+      const bar = document.createElement('div');
+      bar.className = 'msg-actions msg-actions-user';
+
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'msg-action-btn';
+      cpBtn.textContent = 'コピー';
+      cpBtn.addEventListener('click', () => copyText(msg.text || '', cpBtn, 'コピー'));
+
+      const edBtn = document.createElement('button');
+      edBtn.type = 'button';
+      edBtn.className = 'msg-action-btn';
+      edBtn.textContent = '編集';
+      edBtn.addEventListener('click', () => {
+        state.editingMsgIndex = idx;
+        notify();
+      });
+
+      bar.append(cpBtn, edBtn);
+      wrap.appendChild(bar);
+    }
+
+    // Action Bar + Meta under Assistant messages (Full Copy / Regenerate / Model & Tokens)
+    if (msg.role === 'assistant') {
+      const bar = document.createElement('div');
+      bar.className = 'msg-actions';
+
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'msg-action-btn';
+      cpBtn.textContent = '全文コピー';
+      cpBtn.addEventListener('click', () => copyText(msg.text || '', cpBtn, '全文コピー'));
+      bar.appendChild(cpBtn);
+
+      const isLast = idx === session.messages.length - 1;
+      if (isLast && !state.isSending) {
+        const lastUser = [...session.messages].slice(0, idx).reverse().find((m) => m.role === 'user');
+        if (lastUser) {
+          const regenBtn = document.createElement('button');
+          regenBtn.type = 'button';
+          regenBtn.className = 'msg-action-btn';
+          regenBtn.textContent = '再生成';
+          regenBtn.addEventListener('click', async () => {
+            session.messages.pop();
+            await persistStore();
+            await submitText(lastUser.text, true);
+          });
+          bar.appendChild(regenBtn);
+        }
       }
-      meta.textContent = parts.join(' · ');
-      wrap.appendChild(meta);
+
+      if (msg.model || msg.usage) {
+        const meta = document.createElement('span');
+        meta.className = 'msg-meta';
+        const parts = [];
+        if (msg.model) parts.push(msg.model);
+        if (msg.usage) {
+          const inT = msg.usage.input_tokens ?? 0;
+          const outT = msg.usage.output_tokens ?? 0;
+          if (inT || outT) parts.push(`in ${inT.toLocaleString()} / out ${outT.toLocaleString()}`);
+        }
+        meta.textContent = parts.join(' · ');
+        bar.appendChild(meta);
+      }
+
+      wrap.appendChild(bar);
     }
 
     inner.appendChild(wrap);
-  }
+  });
 
-  container.scrollTop = container.scrollHeight;
+  if (state.editingMsgIndex === null) {
+    container.scrollTop = container.scrollHeight;
+  }
 }
 
-export async function submitText(rawText) {
-  const text = (rawText || '').trim();
+export async function submitText(rawText, isRegenerate = false) {
+  const attachments = isRegenerate ? [] : [...(state.pendingAttachments || [])];
+  const text = (rawText || '').trim() || (attachments.length ? '添付したファイルを確認してください。' : '');
   if (!text || state.isSending) return;
 
   const session = getActiveSession();
   if (!session) return;
 
   state.isSending = true;
-  appendMessage(session.id, { role: 'user', text, ts: Date.now() });
+  state.pendingAttachments = [];
+
+  if (!isRegenerate) {
+    appendMessage(session.id, {
+      role: 'user',
+      text,
+      attachments: attachments.map((a) => ({
+        name: a.name,
+        mime: a.mime,
+        dataUrl: a.mime.startsWith('image/') ? a.dataUrl : null,
+      })),
+      ts: Date.now(),
+    });
+  }
+
   appendMessage(session.id, {
     role: 'assistant',
     text: '考え中…',
@@ -350,9 +543,14 @@ export async function submitText(rawText) {
   });
 
   try {
-    await sendChatPrompt(session.id, text, ({ thought, text: replyText, model, usage }) => {
-      updateLastAssistantMessage(session.id, { thought, text: replyText, model, usage });
-    });
+    await sendChatPrompt(
+      session.id,
+      text,
+      ({ thought, text: replyText, model, usage }) => {
+        updateLastAssistantMessage(session.id, { thought, text: replyText, model, usage });
+      },
+      attachments
+    );
   } catch (err) {
     updateLastAssistantMessage(session.id, {
       text: `通信エラーが発生しました: ${err.message}\n設定の接続URL・認証キーを確認してください。`,
@@ -364,10 +562,34 @@ export async function submitText(rawText) {
   }
 }
 
+function readFilesToAttachments(fileList) {
+  const files = Array.from(fileList || []).slice(0, 8);
+  for (const file of files) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.pendingAttachments.push({
+        name: file.name || 'image.jpg',
+        mime: file.type || 'application/octet-stream',
+        size: file.size || 0,
+        dataUrl: typeof reader.result === 'string' ? reader.result : '',
+      });
+      notify();
+      const sendBtn = document.getElementById('btn-send');
+      if (sendBtn && !state.isSending) sendBtn.disabled = false;
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
 export function initComposer() {
   const form = document.getElementById('composer-form');
   const input = document.getElementById('composer-input');
   const sendBtn = document.getElementById('btn-send');
+  const attachPop = document.getElementById('attach-popover');
+  const inPhoto = document.getElementById('input-photo');
+  const inCamera = document.getElementById('input-camera');
+  const inFile = document.getElementById('input-file');
+
   if (!form || !input || !sendBtn) return;
 
   let isComposing = false;
@@ -375,8 +597,27 @@ export function initComposer() {
   const syncHeight = () => {
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 160) + 'px';
-    sendBtn.disabled = !input.value.trim() || state.isSending;
+    const hasContent = Boolean(input.value.trim()) || state.pendingAttachments.length > 0;
+    sendBtn.disabled = !hasContent || state.isSending;
   };
+
+  // Wire + attachment menu (Photos / Camera / Files)
+  const triggerInput = (fileInput) => {
+    if (attachPop && attachPop.hidePopover) attachPop.hidePopover();
+    if (fileInput) {
+      fileInput.value = '';
+      fileInput.click();
+    }
+  };
+  document.getElementById('btn-attach-photo')?.addEventListener('click', () => triggerInput(inPhoto));
+  document.getElementById('btn-attach-camera')?.addEventListener('click', () => triggerInput(inCamera));
+  document.getElementById('btn-attach-file')?.addEventListener('click', () => triggerInput(inFile));
+
+  [inPhoto, inCamera, inFile].forEach((inp) => {
+    inp?.addEventListener('change', () => {
+      readFilesToAttachments(inp.files);
+    });
+  });
 
   input.addEventListener('compositionstart', () => {
     isComposing = true;
@@ -402,7 +643,7 @@ export function initComposer() {
     e.preventDefault();
     if (isComposing || state.isSending) return;
     const text = input.value.trim();
-    if (!text) return;
+    if (!text && !state.pendingAttachments.length) return;
     input.value = '';
     syncHeight();
     await submitText(text);

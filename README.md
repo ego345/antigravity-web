@@ -25,3 +25,4 @@ pip install -r requirements.txt
 ## 変更履歴
 - **v1**: 初版（Apple HIG iPad mini PWA、モードピル Popover、設定.app 風 Sheet、オフラインデモモード、Windows Python SDK ブリッジ）
 - **v2**: PC⇄iPad 双方向会話同期（`transcript_full.jsonl` 読込＋`--conversation` 継続）、ピンチ拡大縮小禁止、AIモデル＆推論強度（Low/Medium/High/XHigh）切替、プリセット完全カスタム（追加/編集/削除）、Markdown整形（`**`/`###` 解消＋コードコピー）、文字サイズ・行間隔・横余白スライダー追加
+- **v3**: セッションのタブ別切替（`すべて` / `PC` / `iPad`）、AI返答の全文コピー＆再生成ボタン、入力欄左に `＋` 添付ボタン（写真ライブラリ・カメラ・ファイル）＋PC自動保存連携、送信済みメッセージのコピー＆インライン編集再送信を追加

@@ -25,15 +25,46 @@ function renderSidebar() {
   const ver = document.getElementById('sidebar-version');
   const syncBtn = document.getElementById('btn-sync-pc');
   const remoteBtn = document.getElementById('btn-open-remote');
+  const filterTabs = document.getElementById('session-filter-tabs');
 
   if (dot) dot.dataset.state = state.connState;
   if (ver) ver.textContent = APP_VERSION;
   if (syncBtn) syncBtn.classList.toggle('spinning', Boolean(state.isSyncing));
   if (remoteBtn) remoteBtn.hidden = !state.remoteControlUrl;
+
+  const pcCount = state.sessions.filter((s) => s.source === 'pc').length;
+  const localCount = state.sessions.length - pcCount;
+  if (filterTabs) {
+    for (const tab of filterTabs.querySelectorAll('.seg-btn')) {
+      const f = tab.dataset.filter;
+      tab.classList.toggle('active', f === state.sessionFilter);
+      tab.setAttribute('aria-selected', f === state.sessionFilter ? 'true' : 'false');
+      if (f === 'all') tab.textContent = `すべて (${state.sessions.length})`;
+      else if (f === 'pc') tab.textContent = `PC (${pcCount})`;
+      else if (f === 'local') tab.textContent = `iPad (${localCount})`;
+    }
+  }
+
   if (!list) return;
 
+  const filtered = state.sessions.filter((s) => {
+    if (state.sessionFilter === 'pc') return s.source === 'pc';
+    if (state.sessionFilter === 'local') return s.source !== 'pc';
+    return true;
+  });
+
   list.innerHTML = '';
-  for (const s of state.sessions) {
+  if (!filtered.length) {
+    const empty = document.createElement('div');
+    empty.className = 'session-empty';
+    empty.textContent = state.sessionFilter === 'pc'
+      ? 'PC 同期セッションはありません'
+      : 'iPad の会話はまだありません';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const s of filtered) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'session-item' + (s.id === state.activeSessionId ? ' active' : '');
@@ -46,12 +77,10 @@ function renderSidebar() {
     title.textContent = s.title;
     top.appendChild(title);
 
-    if (s.source === 'pc') {
-      const badge = document.createElement('span');
-      badge.className = 'session-badge pc';
-      badge.textContent = 'PC';
-      top.appendChild(badge);
-    }
+    const badge = document.createElement('span');
+    badge.className = s.source === 'pc' ? 'session-badge pc' : 'session-badge';
+    badge.textContent = s.source === 'pc' ? 'PC' : 'iPad';
+    top.appendChild(badge);
 
     const meta = document.createElement('span');
     meta.className = 'session-item-meta';
@@ -61,6 +90,7 @@ function renderSidebar() {
 
     btn.append(top, meta);
     btn.addEventListener('click', async () => {
+      state.editingMsgIndex = null;
       selectSession(s.id);
       closeDrawer();
       if (s.source === 'pc' && s.conversationId && state.connState === 'online') {
@@ -166,7 +196,16 @@ function disablePinchZoom() {
 }
 
 function bindEvents() {
+  document.getElementById('session-filter-tabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn || !btn.dataset.filter) return;
+    state.sessionFilter = btn.dataset.filter;
+    notify();
+  });
+
   document.getElementById('btn-new-chat')?.addEventListener('click', () => {
+    state.editingMsgIndex = null;
+    if (state.sessionFilter === 'pc') state.sessionFilter = 'all';
     createSession('新しい会話');
     closeDrawer();
     document.getElementById('composer-input')?.focus();

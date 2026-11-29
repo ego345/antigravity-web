@@ -998,3 +998,160 @@ button, input, textarea, select {
   font-family: var(--font-mono);
   padding: 12px 0 4px;
 }
+
+/* v3: Sidebar Filter Tabs */
+.sidebar-tabs-wrap {
+  padding: 2px 12px 10px;
+}
+.session-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+/* v3: Composer + Attach Button & Attachment Tray */
+.composer-capsule {
+  padding: 6px;
+}
+.attach-btn {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.attach-btn:hover { background: var(--surface-hover); color: var(--text); }
+
+.attach-popover {
+  top: auto;
+  right: auto;
+  bottom: calc(74px + var(--safe-bottom));
+  left: calc(var(--canvas-pad-x) + var(--safe-left));
+  width: 216px;
+}
+@media (min-width: 900px) {
+  .attach-popover {
+    left: calc(var(--sidebar-w) + var(--canvas-pad-x));
+  }
+}
+
+.attachment-tray {
+  max-width: var(--canvas-max);
+  margin: 0 auto 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.attachment-tray[hidden] { display: none; }
+.att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 6px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--sep);
+  font-size: 12px;
+  max-width: 220px;
+}
+.att-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.att-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.att-remove {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-hover);
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* v3: Sent Attachments on User Bubble */
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 84%;
+}
+.msg-att-img {
+  width: 112px;
+  height: 112px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 0.5px solid var(--sep);
+}
+.msg-att-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--sep);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* v3: Message Action Bars (Copy / Edit / Full Copy / Regenerate) */
+.msg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.msg-actions-user {
+  justify-content: flex-end;
+}
+.msg-action-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 0.5px solid var(--sep);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.msg-action-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* v3: Inline Edit Card */
+.inline-edit-card {
+  width: 100%;
+  max-width: 90%;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--sep);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.inline-edit-ta {
+  font-family: var(--font-sans);
+  font-size: var(--msg-font-size);
+  line-height: var(--msg-line-height);
+  min-height: 84px;
+}

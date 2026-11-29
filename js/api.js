@@ -141,7 +141,7 @@ export async function pushRemoteRule(rule) {
   return await res.json();
 }
 
-export async function sendChatPrompt(sessionId, prompt, onChunk) {
+export async function sendChatPrompt(sessionId, prompt, onChunk, attachments = []) {
   const base = cleanBaseUrl(state.serverUrl);
   const session = getActiveSession();
   const preset = getActivePreset();
@@ -149,12 +149,15 @@ export async function sendChatPrompt(sessionId, prompt, onChunk) {
   const activeSkills = state.skills.filter((s) => s.enabled).map((s) => s.name);
 
   if (!base) {
-    const demoThought = `Model: ${state.activeModel} (${state.activeEffort})\nPreset: ${preset.name}\nActive Rules: ${activeRules.length}`;
+    const demoThought = `Model: ${state.activeModel} (${state.activeEffort})\nPreset: ${preset.name}\nActive Rules: ${activeRules.length}\nAttachments: ${attachments.length}`;
+    const attInfo = attachments.length
+      ? `\n\n添付ファイル (${attachments.length}件): ${attachments.map((a) => `\`${a.name}\``).join(', ')}`
+      : '';
     const demoText =
-      `### デモモード応答（v2）\n\n` +
+      `### デモモード応答（v3）\n\n` +
       `**${state.activeModel} (${state.activeEffort})** · プリセット \`${preset.name}\` で受け取りました：\n\n` +
-      `> ${prompt}\n\n` +
-      `- 見出しや **太字**、\`インラインコード\` が綺麗に整形されます。\n` +
+      `> ${prompt}${attInfo}\n\n` +
+      `- 下の **全文コピー** や送信済みメッセージの **編集・コピー** をそのまま試せます。\n` +
       `- 左下の **設定・カスタマイズ → 接続・同期** に PC 側 URL を入れると、オンライン PC と双方向同期します。`;
     onChunk({ thought: demoThought, text: demoText, model: `${state.activeModel}-${state.activeEffort}`, done: true });
     return;
@@ -173,6 +176,9 @@ export async function sendChatPrompt(sessionId, prompt, onChunk) {
       system_instructions: [preset?.systemPrompt || '', ...activeRules].filter(Boolean).join('\n\n'),
       skills: activeSkills,
       workspace: state.workspacePath || undefined,
+      attachments: attachments.length
+        ? attachments.map((a) => ({ name: a.name, mime: a.mime, data_base64: a.dataUrl }))
+        : undefined,
     }),
   });
 

@@ -1,6 +1,6 @@
 // Antigravity Mini Service Worker
 // IMPORTANT: Bump VERSION every time any frontend file changes!
-const VERSION = 'agmini-v2';
+const VERSION = 'agmini-v3';
 
 const FILES = [
   './',

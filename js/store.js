@@ -1,7 +1,7 @@
 // Central reactive store v2
 import { dbGet, dbSet } from './db.js';
 
-export const APP_VERSION = 'v2';
+export const APP_VERSION = 'v3';
 
 export const DEFAULT_MODELS = [
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
@@ -90,6 +90,9 @@ export const state = {
   // Sessions (local + PC-synced)
   sessions: [],
   activeSessionId: null,
+  sessionFilter: 'all', // 'all' | 'pc' | 'local'
+  pendingAttachments: [],
+  editingMsgIndex: null,
   isSending: false,
   isSyncing: false,
 };

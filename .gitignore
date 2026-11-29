@@ -7,3 +7,4 @@ venv/
 .DS_Store
 Thumbs.db
 server/cloudflared.exe
+.agmini-uploads/
