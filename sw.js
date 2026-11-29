@@ -1,6 +1,6 @@
 // Antigravity Mini Service Worker
 // IMPORTANT: Bump VERSION every time any frontend file changes!
-const VERSION = 'agmini-v1';
+const VERSION = 'agmini-v2';
 
 const FILES = [
   './',
@@ -32,7 +32,6 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never cache external backend API requests
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

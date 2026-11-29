@@ -1,5 +1,12 @@
-// Backend API client (Home Windows PC bridge + graceful local Demo mode)
-import { state, getActivePreset, notify, persistStore } from './store.js';
+// Backend API client v2 (Bidirectional PC sync + Model/Effort + SSE streaming)
+import {
+  state,
+  getActivePreset,
+  getActiveSession,
+  mergePcConversations,
+  notify,
+  persistStore,
+} from './store.js';
 
 function cleanBaseUrl(url) {
   return (url || '').trim().replace(/\/+$/, '');
@@ -32,6 +39,11 @@ export async function checkConnection() {
       state.workspacePath = data.workspace;
     }
     notify();
+
+    // Load model catalog and PC conversations in background
+    fetchModels().catch(() => {});
+    syncPcConversations().catch(() => {});
+
     return { ok: true, data };
   } catch (err) {
     state.connState = 'error';
@@ -39,6 +51,62 @@ export async function checkConnection() {
     notify();
     return { ok: false, error: err.message };
   }
+}
+
+export async function fetchModels() {
+  const base = cleanBaseUrl(state.serverUrl);
+  if (!base) return null;
+  const res = await fetch(`${base}/api/models`, {
+    method: 'GET',
+    headers: buildHeaders(),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (Array.isArray(data.models) && data.models.length) {
+    state.modelCatalog = data.models;
+    notify();
+  }
+  return data;
+}
+
+export async function syncPcConversations() {
+  const base = cleanBaseUrl(state.serverUrl);
+  if (!base) return null;
+  state.isSyncing = true;
+  notify();
+  try {
+    const res = await fetch(`${base}/api/conversations?limit=30`, {
+      method: 'GET',
+      headers: buildHeaders(),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    mergePcConversations(data.conversations || []);
+    return data.conversations || [];
+  } finally {
+    state.isSyncing = false;
+    notify();
+  }
+}
+
+export async function loadPcConversation(session) {
+  const base = cleanBaseUrl(state.serverUrl);
+  if (!base || !session?.conversationId) return false;
+  const res = await fetch(`${base}/api/conversations/${encodeURIComponent(session.conversationId)}`, {
+    method: 'GET',
+    headers: buildHeaders(),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (Array.isArray(data.messages)) {
+    session.messages = data.messages;
+    session.title = data.title || session.title;
+    session.loaded = true;
+    await persistStore();
+    notify();
+    return true;
+  }
+  return false;
 }
 
 export async function syncRemoteConfig() {
@@ -75,18 +143,20 @@ export async function pushRemoteRule(rule) {
 
 export async function sendChatPrompt(sessionId, prompt, onChunk) {
   const base = cleanBaseUrl(state.serverUrl);
+  const session = getActiveSession();
   const preset = getActivePreset();
   const activeRules = state.rules.filter((r) => r.enabled).map((r) => `[${r.name}]\n${r.content}`);
   const activeSkills = state.skills.filter((s) => s.enabled).map((s) => s.name);
 
-  // If no home PC server URL is configured yet, respond in Apple-clean Demo Mode
   if (!base) {
-    const demoThought = `Mode: ${preset.name}\nActive Rules: ${activeRules.length}\nActive Skills: ${activeSkills.join(', ') || 'none'}`;
+    const demoThought = `Model: ${state.activeModel} (${state.activeEffort})\nPreset: ${preset.name}\nActive Rules: ${activeRules.length}`;
     const demoText =
-      `現在 **デモモード** で動作しています（iPad miniのUI・IME入力・設定シートをすぐ確認できます）。\n\n` +
-      `入力を受け取りました：\n「${prompt}」\n\n` +
-      `自宅Windows PCのサーバーを接続するには、左下の **「設定・カスタマイズ」→「接続・ホスト」** に PC側の接続URLと認証キーを入力してください。`;
-    onChunk({ thought: demoThought, text: demoText, done: true });
+      `### デモモード応答（v2）\n\n` +
+      `**${state.activeModel} (${state.activeEffort})** · プリセット \`${preset.name}\` で受け取りました：\n\n` +
+      `> ${prompt}\n\n` +
+      `- 見出しや **太字**、\`インラインコード\` が綺麗に整形されます。\n` +
+      `- 左下の **設定・カスタマイズ → 接続・同期** に PC 側 URL を入れると、オンライン PC と双方向同期します。`;
+    onChunk({ thought: demoThought, text: demoText, model: `${state.activeModel}-${state.activeEffort}`, done: true });
     return;
   }
 
@@ -95,9 +165,12 @@ export async function sendChatPrompt(sessionId, prompt, onChunk) {
     headers: buildHeaders(),
     body: JSON.stringify({
       session_id: sessionId,
+      conversation_id: session?.conversationId || undefined,
       prompt,
-      preset: preset.id,
-      system_instructions: [preset.systemPrompt, ...activeRules].join('\n\n'),
+      model: state.activeModel,
+      effort: state.activeEffort,
+      preset: preset?.id,
+      system_instructions: [preset?.systemPrompt || '', ...activeRules].filter(Boolean).join('\n\n'),
       skills: activeSkills,
       workspace: state.workspacePath || undefined,
     }),
@@ -115,6 +188,9 @@ export async function sendChatPrompt(sessionId, prompt, onChunk) {
     let buffer = '';
     let accText = '';
     let accThought = '';
+    let lastModel = `${state.activeModel}-${state.activeEffort}`;
+    let lastUsage = null;
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -127,16 +203,34 @@ export async function sendChatPrompt(sessionId, prompt, onChunk) {
         if (raw === '[DONE]') break;
         try {
           const evt = JSON.parse(raw);
+          if (evt.conversation_id && session && !session.conversationId) {
+            session.conversationId = evt.conversation_id;
+            session.source = 'pc';
+          }
+          if (evt.model) lastModel = evt.model;
+          if (evt.usage) lastUsage = evt.usage;
           if (evt.thought) accThought += evt.thought;
           if (evt.token) accText += evt.token;
           if (evt.error) accText += `\n[Error] ${evt.error}`;
-          onChunk({ thought: accThought, text: accText, done: false });
+          onChunk({
+            thought: accThought,
+            text: accText,
+            model: lastModel,
+            usage: lastUsage,
+            done: false,
+          });
         } catch {
           // ignore malformed SSE line
         }
       }
     }
-    onChunk({ thought: accThought, text: accText || '(応答が空でした)', done: true });
+    onChunk({
+      thought: accThought,
+      text: accText || '(応答が空でした)',
+      model: lastModel,
+      usage: lastUsage,
+      done: true,
+    });
   } else {
     const data = await res.json();
     onChunk({

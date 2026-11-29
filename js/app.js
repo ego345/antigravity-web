@@ -1,4 +1,4 @@
-// Antigravity Mini — Entry Point
+// Antigravity Mini — Entry Point v2
 import {
   state,
   APP_VERSION,
@@ -6,19 +6,30 @@ import {
   subscribe,
   createSession,
   selectSession,
+  getActiveModelMeta,
+  applyPresetSelection,
   persistStore,
   notify,
 } from './store.js';
-import { checkConnection } from './api.js';
+import {
+  checkConnection,
+  syncPcConversations,
+  loadPcConversation,
+} from './api.js';
 import { renderChat, initComposer } from './chat.js';
-import { initSettings, openSettings, applyTheme } from './settings.js';
+import { initSettings, openSettings, applyVisualSettings } from './settings.js';
 
 function renderSidebar() {
   const list = document.getElementById('session-list');
   const dot = document.getElementById('conn-dot');
   const ver = document.getElementById('sidebar-version');
+  const syncBtn = document.getElementById('btn-sync-pc');
+  const remoteBtn = document.getElementById('btn-open-remote');
+
   if (dot) dot.dataset.state = state.connState;
   if (ver) ver.textContent = APP_VERSION;
+  if (syncBtn) syncBtn.classList.toggle('spinning', Boolean(state.isSyncing));
+  if (remoteBtn) remoteBtn.hidden = !state.remoteControlUrl;
   if (!list) return;
 
   list.innerHTML = '';
@@ -27,52 +38,104 @@ function renderSidebar() {
     btn.type = 'button';
     btn.className = 'session-item' + (s.id === state.activeSessionId ? ' active' : '');
 
+    const top = document.createElement('div');
+    top.className = 'session-item-top';
+
     const title = document.createElement('span');
     title.className = 'session-item-title';
     title.textContent = s.title;
+    top.appendChild(title);
+
+    if (s.source === 'pc') {
+      const badge = document.createElement('span');
+      badge.className = 'session-badge pc';
+      badge.textContent = 'PC';
+      top.appendChild(badge);
+    }
 
     const meta = document.createElement('span');
     meta.className = 'session-item-meta';
-    const dt = new Date(s.updatedAt);
-    meta.textContent = `${s.messages.length}件 · ${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    const dt = new Date(s.updatedAt || Date.now());
+    const count = s.messages?.length || s.remoteMessageCount || 0;
+    meta.textContent = `${count}件 · ${dt.getMonth() + 1}/${dt.getDate()} ${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}`;
 
-    btn.append(title, meta);
-    btn.addEventListener('click', () => {
+    btn.append(top, meta);
+    btn.addEventListener('click', async () => {
       selectSession(s.id);
       closeDrawer();
+      if (s.source === 'pc' && s.conversationId && state.connState === 'online') {
+        try {
+          await loadPcConversation(s);
+        } catch {
+          // keep cached messages if fetch fails
+        }
+      }
     });
     list.appendChild(btn);
   }
 }
 
 function renderModePopover() {
+  const modelSel = document.getElementById('popover-model-select');
+  const effortSeg = document.getElementById('popover-effort-segment');
   const list = document.getElementById('popover-preset-list');
   const pop = document.getElementById('mode-popover');
-  if (!list) return;
 
-  list.innerHTML = '';
-  for (const p of state.presets) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'popover-item' + (p.id === state.activePresetId ? ' active' : '');
-
-    const label = document.createElement('span');
-    label.textContent = p.name;
-    btn.appendChild(label);
-
-    if (p.id === state.activePresetId) {
-      const check = document.createElement('span');
-      check.textContent = '✓';
-      btn.appendChild(check);
+  if (modelSel) {
+    modelSel.innerHTML = '';
+    for (const m of state.modelCatalog) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      if (m.id === state.activeModel) opt.selected = true;
+      modelSel.appendChild(opt);
     }
+  }
 
-    btn.addEventListener('click', async () => {
-      state.activePresetId = p.id;
-      await persistStore();
-      notify();
-      if (pop && pop.hidePopover) pop.hidePopover();
-    });
-    list.appendChild(btn);
+  if (effortSeg) {
+    effortSeg.innerHTML = '';
+    const meta = getActiveModelMeta();
+    const efforts = meta?.efforts || ['low', 'medium', 'high'];
+    if (!efforts.includes(state.activeEffort)) {
+      state.activeEffort = efforts.includes('medium') ? 'medium' : efforts[0];
+    }
+    for (const ef of efforts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'seg-btn' + (ef === state.activeEffort ? ' active' : '');
+      btn.textContent = ef.charAt(0).toUpperCase() + ef.slice(1);
+      btn.addEventListener('click', async () => {
+        state.activeEffort = ef;
+        await persistStore();
+        notify();
+      });
+      effortSeg.appendChild(btn);
+    }
+  }
+
+  if (list) {
+    list.innerHTML = '';
+    for (const p of state.presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'popover-item' + (p.id === state.activePresetId ? ' active' : '');
+
+      const label = document.createElement('span');
+      label.textContent = p.name;
+      btn.appendChild(label);
+
+      if (p.id === state.activePresetId) {
+        const check = document.createElement('span');
+        check.textContent = '✓';
+        btn.appendChild(check);
+      }
+
+      btn.addEventListener('click', () => {
+        applyPresetSelection(p.id);
+        if (pop && pop.hidePopover) pop.hidePopover();
+      });
+      list.appendChild(btn);
+    }
   }
 }
 
@@ -94,11 +157,39 @@ function closeDrawer() {
   if (toggle) toggle.setAttribute('aria-expanded', 'false');
 }
 
+function disablePinchZoom() {
+  // iOS Safari ignores user-scalable=no; explicitly block pinch gesture events
+  const prevent = (e) => e.preventDefault();
+  document.addEventListener('gesturestart', prevent, { passive: false });
+  document.addEventListener('gesturechange', prevent, { passive: false });
+  document.addEventListener('gestureend', prevent, { passive: false });
+}
+
 function bindEvents() {
   document.getElementById('btn-new-chat')?.addEventListener('click', () => {
     createSession('新しい会話');
     closeDrawer();
     document.getElementById('composer-input')?.focus();
+  });
+
+  document.getElementById('btn-sync-pc')?.addEventListener('click', () => {
+    if (state.serverUrl) {
+      syncPcConversations().catch(() => {});
+    } else {
+      openSettings('connection');
+    }
+  });
+
+  document.getElementById('btn-open-remote')?.addEventListener('click', () => {
+    if (state.remoteControlUrl) {
+      window.open(state.remoteControlUrl, '_blank', 'noopener,noreferrer');
+    }
+  });
+
+  document.getElementById('popover-model-select')?.addEventListener('change', async (e) => {
+    state.activeModel = e.target.value;
+    await persistStore();
+    notify();
   });
 
   document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
@@ -117,10 +208,17 @@ function bindEvents() {
   document.getElementById('btn-popover-settings')?.addEventListener('click', () => {
     const pop = document.getElementById('mode-popover');
     if (pop && pop.hidePopover) pop.hidePopover();
-    openSettings('rules');
+    openSettings('presets');
   });
 
-  // External keyboard shortcuts for iPad mini (Cmd+, for Settings, Cmd+N for New Chat)
+  // Auto-sync PC conversations when returning to the iPad PWA from background
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.serverUrl && state.connState === 'online') {
+      syncPcConversations().catch(() => {});
+    }
+  });
+
+  // External keyboard shortcuts (Cmd+, Settings / Cmd+N New Chat)
   document.addEventListener('keydown', (e) => {
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
@@ -137,12 +235,14 @@ async function registerSW() {
     try {
       await navigator.serviceWorker.register('./sw.js');
     } catch {
-      // ignore on non-HTTPS local preview if unsupported
+      // ignore if unsupported
     }
   }
 }
 
 async function boot() {
+  disablePinchZoom();
+
   subscribe(() => {
     renderSidebar();
     renderChat();
@@ -154,7 +254,7 @@ async function boot() {
   bindEvents();
 
   await initStore();
-  applyTheme();
+  applyVisualSettings();
   await registerSW();
   if (state.serverUrl) {
     checkConnection();

@@ -1,12 +1,7 @@
 """
-Antigravity Mini — Lightweight Windows PC Bridge Server (Antigravity CLI / Gemini 4 Neon)
-Connects the GitHub Pages iPad mini PWA to your local Antigravity CLI (`agy`) using your
-Google Antigravity account (NO Gemini API key required, NO local models required).
-
-Run:
-  $env:AUTH_KEY="your-secret-passphrase"
-  $env:WORKSPACE_DIR="C:\\path\\to\\your\\project"
-  python -m uvicorn bridge:app --host 127.0.0.1 --port 8766
+Antigravity Mini — Windows PC Bridge Server v2 (Antigravity CLI / Bidirectional PC Sync)
+Connects the GitHub Pages iPad mini PWA to your PC's Antigravity conversations & `agy.exe`
+using your Google Antigravity account (NO Gemini API key, NO local models).
 """
 
 import asyncio
@@ -15,6 +10,7 @@ import json
 import os
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Dict, List, Optional
 
@@ -26,14 +22,59 @@ from pydantic import BaseModel
 AUTH_KEY = os.environ.get("AUTH_KEY", "").strip()
 WORKSPACE_DIR = Path(os.environ.get("WORKSPACE_DIR", os.getcwd())).resolve()
 DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "gemini-4-neon-medium").strip()
+BRAIN_DIR = Path(
+    os.environ.get(
+        "ANTIGRAVITY_BRAIN_DIR",
+        str(Path.home() / ".gemini" / "antigravity" / "brain"),
+    )
+).resolve()
+
 ALLOWED_ORIGINS = [
     o.strip()
     for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",")
     if o.strip()
 ]
 
-# Maps iPad PWA session_id -> Antigravity conversation_id for multi-turn continuity
+# Maps iPad local session_id -> Antigravity conversation_id
 SESSION_CONVERSATIONS: Dict[str, str] = {}
+
+MODEL_CATALOG = [
+    {
+        "id": "gemini-4-neon",
+        "label": "Gemini 4 Neon",
+        "efforts": ["low", "medium", "high", "xhigh"],
+    },
+    {
+        "id": "gemini-4-carbon",
+        "label": "Gemini 4 Carbon",
+        "efforts": ["low", "medium", "high"],
+    },
+    {
+        "id": "gemini-4-argon",
+        "label": "Gemini 4 Argon",
+        "efforts": ["low", "medium", "high"],
+    },
+    {
+        "id": "gemini-4-hydrogen",
+        "label": "Gemini 4 Hydrogen",
+        "efforts": ["low", "medium", "high", "xhigh"],
+    },
+    {
+        "id": "gemini-3.8-flash",
+        "label": "Gemini 3.8 Flash",
+        "efforts": ["low", "medium", "high"],
+    },
+    {
+        "id": "claude-sonnet-5-5",
+        "label": "Claude Sonnet 5.5",
+        "efforts": ["low", "medium", "high"],
+    },
+    {
+        "id": "claude-opus-5-5",
+        "label": "Claude Opus 5.5",
+        "efforts": ["low", "medium", "high"],
+    },
+]
 
 
 def find_agy_binary() -> Optional[str]:
@@ -51,9 +92,21 @@ def find_agy_binary() -> Optional[str]:
     return None
 
 
-AGY_BIN = find_agy_binary()
+def resolve_model_slug(model: Optional[str], effort: Optional[str]) -> str:
+    m = (model or DEFAULT_MODEL).strip()
+    e = (effort or "").strip().lower()
+    if not e:
+        return m
+    # If model already ends with an effort suffix, replace it
+    base = re.sub(r"-(low|medium|high|xhigh)$", "", m)
+    for item in MODEL_CATALOG:
+        if item["id"] == base:
+            chosen = e if e in item["efforts"] else ("medium" if "medium" in item["efforts"] else item["efforts"][0])
+            return f"{base}-{chosen}"
+    return m
 
-app = FastAPI(title="Antigravity Mini Bridge", version="1.1.0")
+
+app = FastAPI(title="Antigravity Mini Bridge", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -73,8 +126,10 @@ def verify_auth(x_auth_key: Optional[str] = Header(default=None)):
 
 class ChatRequest(BaseModel):
     session_id: str
+    conversation_id: Optional[str] = None
     prompt: str
     model: Optional[str] = None
+    effort: Optional[str] = None
     preset: Optional[str] = None
     system_instructions: Optional[str] = None
     skills: Optional[List[str]] = None
@@ -101,6 +156,123 @@ def _resolve_workspace(override: Optional[str]) -> Path:
     return WORKSPACE_DIR
 
 
+def _extract_user_request(raw: str) -> str:
+    if not raw:
+        return ""
+    m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw)
+    if m:
+        return m.group(1).strip()
+    # Strip leading metadata tags if present
+    cleaned = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", raw)
+    cleaned = re.sub(r"<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>", "", cleaned)
+    return cleaned.strip()
+
+
+def _parse_iso_ms(iso_str: Optional[str], fallback_mtime: float) -> int:
+    if iso_str:
+        try:
+            dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            pass
+    return int(fallback_mtime * 1000)
+
+
+def _find_transcript_file(conv_dir: Path) -> Optional[Path]:
+    logs = conv_dir / ".system_generated" / "logs"
+    full = logs / "transcript_full.jsonl"
+    if full.is_file():
+        return full
+    compact = logs / "transcript.jsonl"
+    if compact.is_file():
+        return compact
+    return None
+
+
+def _summarize_conversation(conv_dir: Path) -> Optional[dict]:
+    tf = _find_transcript_file(conv_dir)
+    if not tf:
+        return None
+    stat = tf.stat()
+    title = conv_dir.name[:8]
+    msg_count = 0
+    try:
+        with tf.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                t = obj.get("type")
+                if t == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                    txt = _extract_user_request(obj.get("content", ""))
+                    if txt:
+                        if msg_count == 0:
+                            first_line = txt.splitlines()[0].strip()
+                            title = first_line[:38] + ("…" if len(first_line) > 38 else "")
+                        msg_count += 1
+                elif t == "PLANNER_RESPONSE" and (obj.get("content") or "").strip():
+                    msg_count += 1
+    except OSError:
+        return None
+
+    if msg_count == 0:
+        return None
+
+    return {
+        "id": conv_dir.name,
+        "conversation_id": conv_dir.name,
+        "title": title,
+        "updatedAt": int(stat.st_mtime * 1000),
+        "messageCount": msg_count,
+        "source": "pc",
+    }
+
+
+def _read_conversation_messages(conv_dir: Path) -> List[dict]:
+    tf = _find_transcript_file(conv_dir)
+    if not tf:
+        return []
+    mtime = tf.stat().st_mtime
+    messages: List[dict] = []
+    with tf.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            t = obj.get("type")
+            ts = _parse_iso_ms(obj.get("created_at"), mtime)
+            if t == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                txt = _extract_user_request(obj.get("content", ""))
+                if txt:
+                    messages.append({"role": "user", "text": txt, "ts": ts})
+            elif t == "PLANNER_RESPONSE":
+                content = (obj.get("content") or "").strip()
+                if content:
+                    usage = None
+                    if obj.get("output_tokens") is not None or obj.get("input_tokens") is not None:
+                        usage = {
+                            "input_tokens": obj.get("input_tokens", 0),
+                            "output_tokens": obj.get("output_tokens", 0),
+                        }
+                    messages.append({
+                        "role": "assistant",
+                        "text": content,
+                        "thought": (obj.get("thinking") or "").strip(),
+                        "model": obj.get("model") or "",
+                        "usage": usage,
+                        "ts": ts,
+                    })
+    return messages
+
+
 @app.get("/api/health", dependencies=[Depends(verify_auth)])
 async def health():
     agy = find_agy_binary()
@@ -109,7 +281,47 @@ async def health():
         "engine": f"Gemini 4 Neon ({DEFAULT_MODEL})" if agy else "agy CLI未検出",
         "model": DEFAULT_MODEL,
         "workspace": str(WORKSPACE_DIR),
+        "syncReady": BRAIN_DIR.is_dir(),
     }
+
+
+@app.get("/api/models", dependencies=[Depends(verify_auth)])
+async def get_models():
+    return {"default": DEFAULT_MODEL, "models": MODEL_CATALOG}
+
+
+@app.get("/api/conversations", dependencies=[Depends(verify_auth)])
+async def list_conversations(limit: int = 30):
+    if not BRAIN_DIR.is_dir():
+        return {"conversations": []}
+    items = []
+    for entry in BRAIN_DIR.iterdir():
+        if not entry.is_dir():
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", entry.name):
+            continue
+        summary = _summarize_conversation(entry)
+        if summary:
+            items.append(summary)
+    items.sort(key=lambda x: x["updatedAt"], reverse=True)
+    return {"conversations": items[: max(1, min(limit, 50))]}
+
+
+@app.get("/api/conversations/{conv_id}", dependencies=[Depends(verify_auth)])
+async def get_conversation(conv_id: str):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", conv_id):
+        raise HTTPException(status_code=400, detail="Invalid conversation ID")
+    target = (BRAIN_DIR / conv_id).resolve()
+    if BRAIN_DIR not in target.parents or not target.is_dir():
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    msgs = _read_conversation_messages(target)
+    title = conv_id[:8]
+    for m in msgs:
+        if m["role"] == "user" and m["text"]:
+            first = m["text"].splitlines()[0].strip()
+            title = first[:38] + ("…" if len(first) > 38 else "")
+            break
+    return {"id": conv_id, "title": title, "messages": msgs}
 
 
 @app.get("/api/config", dependencies=[Depends(verify_auth)])
@@ -154,7 +366,7 @@ async def save_rule(payload: RulePayload):
 async def chat(req: ChatRequest):
     ws = _resolve_workspace(req.workspace)
     agy = find_agy_binary()
-    model = (req.model or DEFAULT_MODEL).strip()
+    model_slug = resolve_model_slug(req.model, req.effort)
 
     async def event_stream() -> AsyncGenerator[str, None]:
         if not agy:
@@ -165,9 +377,8 @@ async def chat(req: ChatRequest):
             yield "data: [DONE]\n\n"
             return
 
-        conv_id = SESSION_CONVERSATIONS.get(req.session_id)
+        conv_id = req.conversation_id or SESSION_CONVERSATIONS.get(req.session_id)
 
-        # Inject active iPad preset/rules context on the first turn of a session
         prompt_text = req.prompt
         if not conv_id and req.system_instructions and req.system_instructions.strip():
             prompt_text = (
@@ -180,7 +391,7 @@ async def chat(req: ChatRequest):
             "-p",
             prompt_text,
             "--model",
-            model,
+            model_slug,
             "--output-format",
             "stream-json",
             "--sandbox",
@@ -217,7 +428,13 @@ async def chat(req: ChatRequest):
                 continue
 
             evt_type = evt.get("event")
-            if evt_type == "step_update":
+            if evt_type == "init":
+                cid = evt.get("conversation_id")
+                if cid:
+                    SESSION_CONVERSATIONS[req.session_id] = cid
+                    yield f"data: {json.dumps({'conversation_id': cid, 'model': model_slug}, ensure_ascii=False)}\n\n"
+
+            elif evt_type == "step_update":
                 su = evt.get("step_update") or {}
                 cid = su.get("conversation_id")
                 if cid:
@@ -240,6 +457,10 @@ async def chat(req: ChatRequest):
                 if not sent_any_token and res.get("response"):
                     sent_any_token = True
                     yield f"data: {json.dumps({'token': res['response']}, ensure_ascii=False)}\n\n"
+                meta = {"conversation_id": cid, "model": model_slug}
+                if res.get("usage"):
+                    meta["usage"] = res["usage"]
+                yield f"data: {json.dumps(meta, ensure_ascii=False)}\n\n"
                 if res.get("status") and res.get("status") != "SUCCESS":
                     err_msg = res.get("error") or f"Status: {res.get('status')}"
                     yield f"data: {json.dumps({'error': err_msg}, ensure_ascii=False)}\n\n"
